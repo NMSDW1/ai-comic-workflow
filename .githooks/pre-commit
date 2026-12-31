@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+# Git hooks can inherit repository paths relative to the repository root.
+GIT_DIR="$(git rev-parse --absolute-git-dir)"
+GIT_WORK_TREE="$(git rev-parse --show-toplevel)"
+GIT_INDEX_FILE="$(git rev-parse --path-format=absolute --git-path index)"
+export GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+cd "$(dirname "$0")/.."
+echo '[pre-commit] checking staged project'
+if ! git diff --quiet HEAD -- scripts/gate.cjs .githooks/pre-commit; then
+  echo '[pre-commit] BLOCK gate or hook changed; review separately' >&2
+  exit 1
+fi
+node scripts/gate.cjs
+echo '[pre-commit] PASS'
