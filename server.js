@@ -136,7 +136,9 @@ function filmShot(s) {
       const {text,profile,seed}=s.clip.wan;
       if(!['draft','standard'].includes(profile)||!Number.isInteger(seed)||seed<0||seed>4294967295)
         throw new Error('视频生成记录无效。');
-      clip.wan={text:field(text,1200,'视频提示词'),profile,seed,
+      const engine=s.clip.wan.engine??'basic';
+      if(!['basic','pose13','fun5'].includes(engine))throw new Error('未登记的视频模型。');
+      clip.wan={engine,tracking:field(s.clip.wan.tracking,800,'跟踪记录'),sheet:jpegRef(s.clip.wan.sheet),text:field(text,1200,'视频提示词'),profile,seed,
         stability:field(s.clip.wan.stability,12,'保持模式'),motionGuide:s.clip.wan.motionGuide===true,
         guidance:field(s.clip.wan.guidance,100,'图像条件'),castName:field(s.clip.wan.castName,36,'角色名')};
     }
@@ -165,6 +167,62 @@ function groups(text, limit) {
     return text.slice(first, end);
   });
 }
+// Prefer full sentences. Never take a prefix just because it fits the time budget.
+function voiceOptions(spans){
+  const out=new Set();
+  function add(raw){
+    const text=raw.trim();
+    if(text.length<2||text.length>23||/[，、：,]$/.test(text)||
+      /(?:的时候|之际|之后|之前|正要|准备|因为|但是|于是|如果|直到|一边)[。！？；]*$/.test(text)||
+      /^(?:就在|正当|当|因为|虽然|如果|尽管|只要|每当)[^，,]+[。！？；]?$/.test(text))return;
+    out.add(/[。！？；]$/.test(text)?text:text+'。');
+  }
+  for(let i=0;i<spans.length;i++){
+    const line=spans[i];
+    add(line);
+    const tail=line.split(/[，,：]/).at(-1);
+    if(line.length>23)add(tail);
+    const next=spans[i+1];
+    if(next&&next.length<=9&&/[。！？；]$/.test(line))add((line.length+next.length<=23?line:tail)+next);
+  }
+  return [...out].slice(-60);
+}
+function chooseVoice(lines,pick,beat,last){
+  const score=t=>(t===pick?3:0)+(t.includes(beat)?2:0)+
+    (/跑|追|逃|递|举|接过|推开|答道|喊|转身|跳/.test(t)?4:0)+
+    (/[一二三四五六七八九十\d]+(?:下|次|声|短|长)/.test(t)?6:0)+
+    (last&&/终于|亮了|回应|回答|回信|响起|到达|笑了|成功|明白|醒来|消失/.test(t)?7:0);
+  return lines.reduce((a,b)=>score(b)>score(a)?b:a);
+}
+function actingSubject(actors,narration,beat,source){
+  for(const line of [narration,beat,source]){
+    const found=actors.filter(n=>line.includes(n)).sort((a,b)=>line.indexOf(a)-line.indexOf(b));
+    for(const name of found){
+      const at=line.indexOf(name);
+      if(/(?:问|对|向|给|告诉|叫住|看着|递给|望向)$/.test(line.slice(0,at)))continue;
+      if(/^(?:正|在|沿|向|把|朝|走|跑|跳|抬|伸|蹲|坐|起|回|看|握|接|捧|擦|望|骑|站|推|说|追|从|准备|转身)/.test(line.slice(at+name.length)))return name;
+    }
+  }
+  return actors.find(n=>beat.startsWith(n));
+}
+function selectBeat(spans,modelBeat,voice,focus){
+  // Order physical actions before recollection, dialogue and background description.
+  const clauses=spans.flatMap(line=>line.split(/[，,；]/)).map(t=>t.trim()).filter(Boolean);
+  const score=t=>{
+    if(/小时候|回忆|曾经|从前|想起|仿佛|还记|并未|没有|准备|正要/.test(t))return -10;
+    const action=/遮住|遮挡|闪烁|亮了起来|亮起|接过|递来|递给|捧起/.test(t)?11:
+      /跑|疾驰|奔|跳过|攀爬|挥|提起|举起|擦|抹|放下|走向|推开|拉开|伸手/.test(t)?8:
+      /回来|回到|转身|抬头|笑|起身/.test(t)?4:0;
+    return action+(focus&&t.includes(focus)?2:0)+(voice.includes(t)?1:0);
+  };
+  const best=clauses.reduce((a,b)=>score(b)>score(a)?b:a,clauses[0]||modelBeat);
+  if(score(best)<4)return modelBeat;
+  const line=spans.find(x=>x.includes(best));
+  if(!line)return best;
+  if(/遮住|遮挡/.test(best))return line;
+  if(/递来|递给|接过|捧起|亮了起来|亮起/.test(best))return best;
+  return line;
+}
 async function artPlan({sourceText,limit}){
   if(!field(sourceText,2000,'AI 原文').trim()||![4,6,8].includes(limit))throw new Error('自动制片需要 1 至 2000 字及有效镜头数。');
   const sources=groups(sourceText,limit);
@@ -191,28 +249,17 @@ async function artPlan({sourceText,limit}){
     const names=cast.map(c=>c.name);
     const actors=names.filter(name=>source.includes(name)).sort((a,b)=>source.indexOf(a)-source.indexOf(b));
     const spans=source.match(/[^。！？；]+[。！？；]?/g)||[source];
-    const choices=[];
-    for(const line of spans){
-      const parts=line.match(/[^，、：,]+[，、：,]?/g)||[line];
-      for(let start=0;start<parts.length;start++){
-        let quote='';
-        for(const part of parts.slice(start)){
-          if((quote+part).length>18)break;
-          quote+=part;
-          if(quote.length>=4)choices.push(quote);
-        }
-      }
-    }
-    const lines=[...new Set(choices.length?choices:[source.slice(0,16)])].slice(0,60);
+    const lines=voiceOptions(spans);
+    if(!lines.length)throw new Error('第 '+(i+1)+' 镜没有适合短镜头的完整旁白，请补充标点或拆分长句。');
     const data=await ask('从本段原文选择关键动作。focus 填动作执行者姓名，代词参考前镜，不拍人物则留空。beat 选出最能表现事件的一句原文，voice 从候选原句选一句完整的旁白，优先交代转折、目的或重要数字。angle 选择合适景别。','前镜人物：'+previous+'\\n本段：'+source+'\\n旁白候选：'+JSON.stringify(lines),
       object({focus:{type:'string',enum:['',...names]},beat:{type:'string',enum:spans},voice:{type:'string',enum:lines},
         angle:{type:'string',enum:['远景','中景','近景','特写']}}),i===sources.length-1);
     if(!spans.includes(data.beat)||!lines.includes(data.voice))throw new Error('选句不在原文中。');
-    const narration=data.voice.replace(/[，、：,]$/,'。');
-    const actor=actors.find(n=>data.beat.includes(n))||actors.find(n=>source.slice(source.indexOf(n)+n.length).match(/^(?:正|在|沿|向|把|朝|走|跑|跳|抬|伸|蹲|坐|起|回|看|握|接|捧|擦|望|骑|站|推)/));
+    const narration=chooseVoice(lines,data.voice,data.beat,i===sources.length-1);
+    const actor=actingSubject(actors,narration,data.beat,source);
     const focus=actor||(actors.includes(data.focus)?data.focus:'')||(/^[她他](?!们)/.test(source.trim())?previous:'');
     const action=spans.find(t=>focus&&t.includes(focus)&&/奔|跑|追|冲刺|跳跃|跳过|骑行|疾驰|攀爬/.test(t));
-    const move=(action||data.beat).slice(0,160);
+    const move=(action||selectBeat(spans,data.beat,narration,focus)).slice(0,160);
     const visual=data.angle+'，'+source.replace(/，(?:像|仿佛|犹如)[^。！？；]+/g,'').slice(0,440);
     shots.push({number:i+1,source,visual,prompt:visual,move,insert:!focus,narration,duration:Math.min(8,Math.max(4,Math.ceil(narration.length/4)+1)),focus});
   }
@@ -241,7 +288,13 @@ async function draftScript({ sourceText, limit }) {
         if (item && item.length <= 12 && source.includes(item) && !/^(我|他|她|无|未知)$/.test(item)) set.add(item);
       }
     }
-    const visual = field(result.visual,600,'画面').trim(), narration = field(result.narration,240,'旁白').trim();
+    const visual = field(result.visual,600,'画面').trim();
+    let narration=field(result.narration,240,'旁白').trim();
+    if(narration&&!voiceOptions([narration]).length){
+      const options=voiceOptions(source.match(/[^。！？；]+[。！？；]?/g)||[source]);
+      if(!options.length)throw new Error('第 '+(shots.length+1)+' 镜旁白不完整，请拆分长句。');
+      narration=chooseVoice(options,'',visual,shots.length===sources.length-1);
+    }
     if (!visual || !narration) throw new Error('模型缺少画面或旁白，请重试。');
     shots.push({number:shots.length+1, source, visual, prompt:visual, narration, duration:6});
   }
@@ -337,6 +390,56 @@ const videoProfiles={
   standard:{width:512,height:288,steps:24,fps:16}
 };
 const vaceFile='wan2.1_vace_1.3B_fp16.safetensors';
+const motionPort=Number(process.env.AIGC_MOTION_PORT||0);
+if(!Number.isInteger(motionPort)||motionPort<0||motionPort>65535)throw new Error('本机视觉端口无效。');
+const funFile='wan2.2_fun_control_5B_bf16.safetensors',funVae='wan2.2_vae.safetensors';
+async function localVision(op,payload){
+  if(!motionPort)throw new Error('未启动本地人体分析服务。请选择基础模式或从本机增强版启动。');
+  const options={redirect:'error',signal:AbortSignal.timeout(180000)};
+  if(payload)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const r=await fetch('http://127.0.0.1:'+motionPort+'/'+op,options);
+  if(!r.ok)throw new Error('人体分析失败，请检查本机视觉服务记录。');
+  return r.json();
+}
+function controlledGraph(input,first,motion,prior){
+  const graph=wanGraph({...input,stability:'free'},{first});
+  const fun=input.engine==='fun5';
+  const pair=fun?'Wan22FunControlToVideo':'WanVaceToVideo';
+  const {width,height}=videoProfiles[input.profile];
+  const fps=input.profile==='draft'?8:12;
+  graph[1].inputs.unet_name=fun?funFile:vaceFile;
+  graph[3].inputs.vae_name=fun?funVae:wanFiles.VAELoader[1];
+  graph[13]={class_type:'LoadImage',inputs:{image:motion}};
+  const cond={positive:['4',0],negative:['5',0],vae:['3',0],width,height,
+    length:input.duration*fps+1,batch_size:1,control_video:['13',0]};
+  if(fun){
+    cond.ref_image=['12',0];
+    delete graph[15];
+  }else{
+    cond.reference_image=['12',0];cond.strength=1;
+  }
+  graph[6]={class_type:pair,inputs:cond};
+  graph[7].inputs.shift=fun?3:5;
+  if(fun){
+    // Fun Control uses the image as a reference, not a fixed opening latent.
+    // Supply the scene latent as a starting point and relax it for locomotion.
+    graph[16]={class_type:'ImageScale',inputs:{image:['12',0],upscale_method:'bilinear',width,height,crop:'center'}};
+    graph[17]={class_type:'RepeatImageBatch',inputs:{image:['16',0],amount:cond.length}};
+    graph[18]={class_type:'VAEEncode',inputs:{pixels:['17',0],vae:['3',0]}};
+    if(prior){
+      graph[19]={class_type:'LoadImage',inputs:{image:prior}};
+      graph[18].inputs.pixels=['19',0];
+      delete graph[16];delete graph[17];
+    }
+    graph[5].inputs.text+='，脸部遮挡，换脸，衣服变色，肢体重叠，残影，静止姿势，色块';
+    const amount={active:prior ? .57:.65,restrained:.43,stride:prior ? .48:.64,strict:.36};
+    Object.assign(graph[8].inputs,{latent_image:['18',0],denoise:amount[input.stability]??.56});
+  }
+  Object.assign(graph[8].inputs,{steps:input.profile==='draft'?16:24,cfg:fun?4:5});
+  graph[9]={class_type:'VAEDecode',inputs:{vae:['3',0],samples:fun?['8',0]:['15',0]}};
+  return graph;
+}
+
 function wanGraph(input,conditioning={}){
   const guided=!!(conditioning.first||conditioning.identity);
   if(!input || typeof input!=='object')throw new Error('需要镜头参数。');
@@ -492,21 +595,23 @@ async function uploadStill(src,animated=false){
   if(result.name!==file||result.subfolder||result.type!=='input')throw new Error('本机参考图接收失败。');
   return file;
 }
-async function checkWan(guided=false){
-  const graph=wanGraph({text:'检查',duration:1,seed:0,profile:'draft'},guided?{first:'check.jpg',identity:'check.jpg'}:{});
+async function checkWan(guided=false,engine='basic'){
+  if(!['basic','fun5','pose13'].includes(engine))throw new Error('未知本地引擎。');
+  if(engine!=='basic'&&(await localVision('health')).service!=='motion9')throw new Error('人体分析服务未就绪。');
+  const graph=engine!=='basic'?controlledGraph({engine,text:'检查',duration:1,seed:0,profile:'draft'},'check.jpg','guide.webp'):wanGraph({text:'检查',duration:1,seed:0,profile:'draft'},guided?{first:'check.jpg',identity:'check.jpg'}:{});
   const missing=[];
   for(const name of new Set(Object.values(graph).map(v=>v.class_type))){
     const spec=(await comfyJSON('/object_info/'+name))[name];
     if(!spec){missing.push(name);continue;}
     if(Object.hasOwn(wanFiles,name)){
       const [key,defaultName]=wanFiles[name],menu=spec.input?.required?.[key];
-      const filename=guided&&name==='UNETLoader'?vaceFile:defaultName;
+      const filename=Object.values(graph).find(n=>n.class_type===name).inputs[key]||defaultName;
       const names=Array.isArray(menu?.[0])?menu[0]:menu?.[1]?.options;
       if(!names?.includes(filename))missing.push(filename);
     }
   }
   if(missing.length)throw new Error('本机缺少 '+missing.join('、')+'。请检查模型目录或更新 ComfyUI。');
-  return {ready:true,port:comfyPort,guided};
+  return {ready:true,port:comfyPort,guided,engine};
 }
 async function unloadWan(){
   const queue=await comfyJSON('/queue');
@@ -550,6 +655,13 @@ async function collectVideo(job,release){
       }
       if(mp4.toString('ascii',4,8)!=='ftyp')throw new Error('生成文件不是有效的 MP4。');
       job.src='data:video/mp4;base64,'+mp4.toString('base64');
+      if(job.vision){
+        const tracked=await localVision('track',{...job.vision,src:job.src});
+        if(!tracked.src?.startsWith('data:video/mp4;base64,')||tracked.src.length>16000032)throw new Error('服装跟踪输出无效或过大。');
+        job.src=tracked.src;
+        job.analysis={...job.analysis,...tracked.report,sheet:jpegRef(tracked.sheet)};
+        delete job.vision;
+      }
       return;
     }
     throw new Error('等待超过一小时，请从本机 ComfyUI 查看结果。');
@@ -564,12 +676,12 @@ async function videoRoute(req,res,route){
   if(!req.headers['content-type']?.startsWith('application/json'))return json(res,415,{error:'需要 JSON。'});
   try{
     const input=await body(req,route==='start'||route==='still'?20000000:16000);
-    if(route==='check')return json(res,200,await checkWan(input?.guided===true));
+    if(route==='check')return json(res,200,await checkWan(input?.guided===true,input?.engine));
     if(route==='status'){
       const job=videoJob;
       if(!job||job.id!==input?.id)return json(res,404,{error:'任务不存在或已过期，请查看本机 output/novel。'});
       if(!job.done)return json(res,200,{done:false});
-      return json(res,200,{done:true,src:job.src,error:job.error,release:job.release});
+      return json(res,200,{done:true,src:job.src,analysis:job.analysis,error:job.error,release:job.release});
     }
     if(videoJob&&!videoJob.done)return json(res,409,{error:'已有视频任务正在运行，请稍后重试。'});
     if(route==='free')return json(res,200,{message:await unloadWan()});
@@ -577,7 +689,7 @@ async function videoRoute(req,res,route){
       if(!input||typeof input!=='object'||(input.action!==undefined&&typeof input.action!=='boolean'))throw new Error('绘图参数无效。');
       stillGraph(input);
       const reference=jpegRef(input.reference);
-      if(input.action&&(input.kind!=='frame'||reference))throw new Error('全身动作首帧请使用文字造型，勿传入正面肖像。');
+      if(input.action&&input.kind!=='frame')throw new Error('全身动作只适用于场景首帧。');
       const pending={still:true,done:false};
       videoJob=pending;
       try{
@@ -598,11 +710,29 @@ async function videoRoute(req,res,route){
     const motion=motionWebP(input.frames,input.profile,input.duration);
     if(['flow','stride','restrained'].includes(input.stability)&&(!first||motion))throw new Error('连续动作模式需要首帧且不能同时传入动作序列。');
     if(motion&&(!first||input.stability==='free'))throw new Error('使用动作参考时需要首帧和画面保持模式。');
+    const engine=input.engine??'basic';
+    if(!['basic','pose13','fun5'].includes(engine))throw new Error('未知本地引擎。');
+    if(engine!=='basic'){
+      if(!first||motion)throw new Error('姿态引擎需要首帧，不接受自带控制帧。');
+      if(!['walk','run','lift','wipe','reach','idle','scene'].includes(input.action))throw new Error('未知动作类型。');
+    }
     const pending={done:false};
     videoJob=pending;
     try{
-      await checkWan(!!(first||identity));
-      const prompt=wanGraph(input,{
+      await checkWan(!!(first||identity),engine);
+      let prompt;
+      if(engine!=='basic'){
+        const pulse=field(input.pulse,8,'灯光节奏');
+        if(pulse&&!/^[SL]{2,8}$/.test(pulse))throw new Error('无效的灯光节奏。');
+        const params={first,role:identity,action:input.action,profile:input.profile,duration:input.duration,pulse,reply:input.reply===true};
+        const {frames,prior,...analysis}=await localVision('guide',params);
+        const control=motionWebP(frames,params.profile,params.duration);
+        if(!control)throw new Error('缺少姿态控制帧。');
+        pending.vision=params;
+        pending.analysis=analysis;
+        const base=prior&&engine==='fun5'?motionWebP(prior,params.profile,params.duration):null;
+        prompt=controlledGraph(input,await uploadStill(first),await uploadStill(control,true),base?await uploadStill(base,true):null);
+      }else prompt=wanGraph(input,{
         motion:motion?await uploadStill(motion,true):null,
         first:first?await uploadStill(first):null,
         identity:identity?await uploadStill(identity):null
@@ -617,17 +747,69 @@ async function videoRoute(req,res,route){
 }
 
 
+const checkpointFile=path.join(ROOT,'data','last-film.json');
+let gpuCache=null,gpuPending;
+async function gpuReading(){
+  if(gpuCache&&Date.now()-gpuCache.at<3000)return gpuCache;
+  if(!gpuPending)gpuPending=require('node:util').promisify(execFile)('nvidia-smi',
+    ['--query-gpu=memory.used,memory.total','--format=csv,noheader,nounits','-i','0'],
+    {timeout:2300,windowsHide:true}).then(({stdout})=>{
+      const [used,total]=stdout.trim().split(',').map(Number);
+      if(!(used>=0&&total>=used&&total>0))throw new Error();
+      return {used,total};
+    }).catch(()=>({used:null,total:null})).then(v=>gpuCache={...v,at:Date.now()}).finally(()=>gpuPending=null);
+  return gpuPending;
+}
+async function inspectRuntime(){
+  const failures=[];
+  try{
+    const res=await fetch('http://127.0.0.1:11434/api/tags',{redirect:'error',signal:AbortSignal.timeout(3500)});
+    if(!(await res.json()).models.some(m=>m.name===MODEL))failures.push('请在 Ollama 安装 '+MODEL);
+  }catch{failures.push('请启动本机 Ollama，再检查 Qwen');}
+  let speechFailure='';
+  if(!['win32','darwin'].includes(process.platform))speechFailure='自动配音需要 Windows 或 macOS 的中文语音';
+  else try{await speak({text:'检查'});}catch{speechFailure='请安装系统中文语音并检查配音权限';}
+  if(speechFailure)failures.push(speechFailure);
+  return {failures,speechFailure};
+}
 const server = http.createServer(async (req, res) => {
   try {
     if (req.headers.host !== HOST + ':' + PORT && req.headers.host !== 'localhost:' + PORT) return json(res,403,{error:'仅限本机访问。'});
     if (req.headers.origin && req.headers.origin !== `http://${HOST}:${PORT}`) return json(res, 403, { error: '来源不允许。' });
     const url = new URL(req.url, `http://${HOST}:${PORT}`);
+    if(req.method==='GET'&&url.pathname==='/api/gpu')return json(res,200,await gpuReading());
+    if(req.method==='GET'&&url.pathname==='/api/runtime')return json(res,200,await inspectRuntime());
+    if(url.pathname==='/api/recovery'){
+      if(req.method==='GET'){
+        if(!fs.existsSync(checkpointFile))return json(res,200,{available:false});
+        const record=JSON.parse(fs.readFileSync(checkpointFile,'utf8'));
+        const {at,engine,stage}=record;
+        return json(res,200,url.searchParams.has('full')?{...record,project:validate(record.project)}:
+          {available:true,title:record.project.title,stage,engine,at});
+      }
+      if(req.method==='POST'){
+        if(!req.headers['content-type']?.startsWith('application/json'))return json(res,415,{error:'需要 JSON。'});
+        let record;
+        try{
+          const {project,stage,engine,quality='draft',stability='balanced'}=await body(req);
+          if(!['draft','standard'].includes(quality)||!['balanced','free','active','strict'].includes(stability))throw new Error('恢复规格无效。');
+          if(!['fun5','basic','pose13'].includes(engine))throw new Error('恢复引擎无效。');
+          record={stage:field(stage,80,'进度'),engine,quality,stability,at:new Date().toISOString(),project:validate({...project,confirmed:false})};
+        }catch(e){return json(res,400,{error:e.message});}
+        const tmp=checkpointFile+'.tmp';
+        try{
+          fs.writeFileSync(tmp,JSON.stringify(record),{flush:true});
+          fs.renameSync(tmp,checkpointFile);
+        }catch{return json(res,500,{error:'自动保存失败，请检查本机 data 目录权限与磁盘空间，先导出当前项目。'});}
+        return json(res,200,{saved:true});
+      }
+    }
     if (req.method === 'POST' && url.pathname.startsWith('/api/video/'))
       return videoRoute(req,res,url.pathname.slice('/api/video/'.length));
     if (req.method === 'POST' && url.pathname === '/api/art-plan') return generate(req,res,artPlan);
     if (req.method === 'POST' && url.pathname === '/api/script') return generate(req,res,draftScript);
     if (req.method === 'POST' && url.pathname === '/api/speech') return generate(req,res,speak);
-    if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { app: 'novel-screen-prototype', version: '0.8.0', mode: 'offline-rule-preview', pid: process.pid, port: PORT });
+    if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { app: 'novel-screen-prototype', version: '1.1.0', motion:!!motionPort, mode: 'offline-rule-preview', pid: process.pid, port: PORT });
     if (req.method === 'GET' && url.pathname === '/api/projects') {
       return json(res, 200, listProjects());
     }

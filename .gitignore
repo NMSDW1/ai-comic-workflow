@@ -7,3 +7,23 @@ runtime/
 server.pid
 server.port
 node_modules/
+
+# Local generation assets, media and submission archives
+models/
+input/
+output/
+__pycache__/
+*.pyc
+*.log
+*.safetensors
+*.ckpt
+*.gguf
+*.mp4
+*.webm
+*.wav
+*.zip
+*.7z
+*.rar
+last-film.json
+test-url.txt
+engine-port.txt

@@ -98,6 +98,10 @@ let child;
       method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
     });
     for (const [route, payload, note] of [
+      ['video/check',{engine:'external'},'未知引擎不得触发模型请求'],
+      ['video/start',{text:'转身',duration:2,profile:'draft',seed:2,engine:'fun5'},'5B 姿态控制缺失首帧不得降级'],
+      ['video/start',{text:'走动',duration:2,profile:'draft',seed:2,engine:'pose13'},'1.3B 姿态控制缺失首帧拒绝'],
+      ['video/start',{text:'转身',duration:2,profile:'draft',seed:2,engine:'remote'},'模型名不接受任意服务'],
       ['art-plan',{sourceText:' ',limit:6},'空小说不调用美术规划'],
       ['art-plan',{sourceText:'文'.repeat(2001),limit:6},'自动制片原文超长拦截'],
       ['video/still',{kind:'portrait',action:true,text:'女孩',seed:2},'角色肖像不得使用全身动作开关'],
@@ -156,6 +160,37 @@ let child;
     assert.deepEqual(stored.castRefs,[ref]);assert(stored.shots.every(q=>q.castId===ref.id&&q.startFrame===src));
     assert.deepEqual(await (await fetch(BASE+'/api/projects/'+stored.id)).json(),stored);
     pass('同一角色图跨镜引用、首帧重载及重复编号拦截');
+    const recovery=payload=>fetch(BASE+'/api/recovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const state={stage:'首帧 1 / 2',engine:'fun5',project:{...stored,confirmed:true}};
+    assert.equal((await recovery(state)).status,200);
+    const brief=await (await fetch(BASE+'/api/recovery')).json();
+    assert.equal(brief.stage,state.stage);assert(!('project' in brief));
+    assert.equal((await recovery({...state,engine:'unknown'})).status,400);
+    assert.equal((await recovery({...state,project:{...stored,sourceText:'原文已经改变'}})).status,400);
+    const restored=await (await fetch(BASE+'/api/recovery?full=1')).json();
+    assert.equal(restored.engine,'fun5');assert.equal(restored.project.confirmed,false);
+    assert.deepEqual(restored.project.shots,stored.shots);
+    pass('恢复记录校验后写入，拒绝坏引擎和错误依据，保留上次有效素材并取消确认');
+    const gpu=await (await fetch(BASE+'/api/gpu')).json();
+    assert(gpu.total===null?gpu.used===null:gpu.used>=0&&gpu.used<=gpu.total);
+    pass('显存读数有效或明确不可用');
+    // Exercise pure selectors without loading any weights or calling Ollama.
+    const helpers=fs.readFileSync(path.join(ROOT,'server.js'),'utf8');
+    const {voiceOptions,chooseVoice,actingSubject,selectBeat}=require('node:vm').runInNewContext(
+      helpers.slice(helpers.indexOf('function voiceOptions'),helpers.indexOf('async function artPlan'))+
+        '\n({voiceOptions,chooseVoice,actingSubject,selectBeat})');
+    const fragments=voiceOptions(['就在她准备回家的时候，','因为','风停了。']);
+    assert.deepEqual([...fragments],['风停了。']);
+    const lines=voiceOptions(['雨下了很久。','就在她准备收起那面已经被淋湿的旗子的时候，远方响起了钟声。','一短两长。']);
+    assert.equal(chooseVoice(lines,lines[0],lines[0],true),'远方响起了钟声。一短两长。');
+    assert.equal(actingSubject(['小雨','安然'],'安然蹲在河边。','他问小雨。','安然蹲在河边。他问小雨。'),'安然');
+    pass('自动旁白排除悬空从句，保留回信节奏，主语优先于被问者');
+    const beats=['她擦去窗上的雨水，接过同伴递来的火把。','火光照亮了房间。'];
+    assert.equal(selectBeat(beats,beats[1],beats[1],'安然'),'接过同伴递来的火把。');
+    const code=['她举起手电，遮住光源又松开。','她想起了旧日的故事。'];
+    assert.equal(selectBeat(code,code[1],code[1],'小雨'),code[0]);
+    assert.equal(selectBeat(['他准备放下灯，远处灯塔亮了起来。'],'他准备放下灯','远处灯塔亮了起来。',''),'远处灯塔亮了起来。');
+    pass('递接优先于背景动作，区分信号、回忆与实际回应');
     const output = path.join(ROOT, 'offline.html');
     const build = (...args) => require('node:child_process').spawnSync(process.execPath,
       [path.join(ROOT,'server.js'),'--standalone',output,...args], {encoding:'utf8'});

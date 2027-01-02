@@ -1,4 +1,4 @@
-# v0.8.0 字段与存储
+# V1.1 字段与存储
 
 ## 项目快照 Project
 
@@ -62,3 +62,15 @@ model 为“本地自动制片 · Qwen + Wan”的记录可续做。每镜 focus
 ## v0.8.0 自动试片
 
 每镜 move 最多 160 字符，insert 标识不绑定人物的镜头。操作历史中“自动抽帧”后的 JSON 记录候选种子、模式与 change、peak、color、shift。所选种子记录在 clip.wan.seed。成片记录 video.trial 为 true 表示自动试片，confirmed 仍为原有确认状态。模型原片与浏览器合成的试片分别保留。着色时按角色图下部主要色采样，仅对镜头中央的中间亮度区域做柔和色度约束。该方法不能跟踪移动到边缘的衣物，也可能影响背景。
+
+## v0.9.0 增强镜头
+clip.wan.engine 保存 basic、pose13 或 fun5。tracking 为至多 800 字符的摘要，sheet 为分析对照 JPEG。增强模式 clip.src 是已跟踪校色的无声片段，浏览器不会对它重复使用旧的中央区域校色。ComfyUI 独立保留模型原片。history 的“人体分析”含原始帧数 frames、主体检出帧数 subject、可用衣物帧数 cloth、关节抽样数 samples、抽样检出数 pose、最大中位关节位移占画高的比值 peakStep。before 和 after 是衣物区域 Lab 色度与参考色度的平均距离，未检出为 null。指标不判断人物身份和动作正确性。
+## 自动任务恢复
+
+data/last-film.json 与 data/projects 的手工快照互相独立。先写同目录临时文件并刷盘，再改名替换。仅保存最近一次自动任务，含原文、人物、首帧、音视频及生成规格，不含进行中的采样状态。恢复后按原文和自动制片模式续做，已修改或缺失的素材会重新生成。恢复记录和项目快照都含个人作品，不随源码分发。
+
+V1.0 合成时将文本检查提示写入成片记录 video.reviewNotes，供复核时查看。旧记录可在工作台重新检查。该字段不表示画面合格。
+
+## V1.1 核对字段
+
+project.shots[].move 是优先选取的可见动作。clip.wan.tracking 与 history 的人体分析记录包括 travel（相对颈部的末端关节行程占画高的比例）、alternations（两脚横向前后顺序切换次数）、lookDrift（头发和服装相对定妆图的 Lab 偏差均值，亮度降权）、pulse（实际叠加的长短灯光信号）。无法测量的值可为空。候选 history 中 posePenalty 包含以上指标参与的综合惩罚。人物追踪不是人脸身份认证。
