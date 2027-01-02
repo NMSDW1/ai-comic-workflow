@@ -1,14 +1,21 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><link rel="icon" href="data:,"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AIGC小说影视化流水线 · 分镜与成片</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<head><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2244%22%20height%3D%2244%22%20viewBox%3D%220%200%2044%2044%22%3E%3Crect%20width%3D%2244%22%20height%3D%2244%22%20rx%3D%2211%22%20fill%3D%22%23153858%22/%3E%3Cpath%20d%3D%22M7%2029Q21%2021%2037%2030M8%2035Q22%2027%2036%2036%22%20fill%3D%22none%22%20stroke%3D%22%2388e4dc%22%20stroke-width%3D%223%22/%3E%3Cpath%20fill%3D%22%23ffc56b%22%20d%3D%22M16%207L33%2016L16%2024Z%22/%3E%3C/svg%3E"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>映潮 · 小说影视化工作台 V1.1</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
 <body>
-<header><div class="brand"><span class="logo">映</span><div><strong>小说影视化工作台</strong><small>从原文开始，把每一个镜头留住。</small></div></div><div class="header-right"><span id="connection" class="connection">连接本地服务…</span><span class="version">v0.8.0</span></div></header>
+<header><div class="brand"><svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44"><rect width="44" height="44" rx="11" fill="#153858"/><path d="M7 29Q21 21 37 30M8 35Q22 27 36 36" fill="none" stroke="#88e4dc" stroke-width="3"/><path fill="#ffc56b" d="M16 7L33 16L16 24Z"/></svg><div><strong>映潮 · 小说影视化工作台</strong><small>本地创作 · 小说转动画</small></div></div><div class="header-right"><span id="connection" class="connection">连接本地服务…</span><span class="version">V1.1</span></div></header>
 <main>
-<section class="intro"><div><h1>从原文到银幕</h1><p>先整理脚本，再逐镜核对画面和声音。所有素材保存在本机。</p></div>
+<section class="intro"><div><h1>制作短片</h1><p>先载入示例或粘贴小说。只拆分原文可选规则分镜，自动制作需本机模型。</p></div>
 <div class="actions"><button hidden id="demo" class="primary">打开六镜成片示例</button><input id="recordFile" type="file" accept=".json" hidden><button id="importBtn" class="secondary">导入分镜或成片记录</button><button id="story" class="primary">载入小说《两短一长》</button></div></section>
+<nav id="steps" aria-label="制作步骤"><a href="#start">01　输入小说</a><a href="#cuts">02　核对分镜</a><a href="#studio">03　制作素材</a><a href="#delivery">04　合成导出</a></nav>
+<div id="desk" hidden>
+<div class="readouts"><strong id="stage">等待制作</strong><span id="eta"></span><a href="#studio" id="showResult" hidden>查看结果与剧情检查</a><span id="gpu">显存读取中</span><button id="diagnose" class="secondary">检查本机环境</button></div>
+<progress aria-label="制作进度" id="meter" value="0" max="100" hidden></progress>
+<div id="advice" role="status"></div>
+<div id="recovery" hidden><button class="secondary" id="recover">恢复上次自动任务</button> <span id="snapshot"></span></div>
+</div>
 <div class="workspace">
-<section class="panel input-panel"><div class="panel-heading"><h2>原文与项目</h2><button id="sample" class="text-button" type="button">载入测试样例</button></div><label for="title">项目名称</label><input id="title" maxlength="80" placeholder="例如：第一次运行演示"><div class="label-row"><label for="source">输入文本</label><span id="charCount">0 字</span></div><textarea id="source" maxlength="20000" placeholder="粘贴需要拆分的文本。本地 AI 可自动设计角色和镜头，再逐镜制作动画。"></textarea><div class="sample-note">按段落拆分小说。AI 模式最多 2000 字，使用本机 Ollama。</div><div class="generate-row"><label for="shotCount">最多镜头</label><select id="shotCount"><option value="6">6个</option><option value="8">8个</option><option value="4">4个</option></select><button id="generate" class="primary" type="button">建立规则分镜</button></div><button id="ai" class="primary">用 Qwen 生成脚本与分镜</button><button hidden class="primary" id="autoMovie">从原文全自动生成试片</button><button hidden class="secondary" id="autoFilm">自动生成角色、首帧和视频</button><button hidden id="autoFrames" class="secondary">只生成角色图和首帧</button><p class="hint" id="artHint" hidden>原文 → Qwen 分镜 → 角色图 → 各镜首帧 → Wan 视频与配音。最多 2000 字，已有自动项目可续做。全自动试片会直接合成，保留未审核状态。保持网页在前台，完成后可下载。</p><button id="wanDirect" hidden class="primary">直接文生视频 · 跳过绘图</button><p class="hint">需要本机 Ollama 与 ComfyUI。没有模型时可用规则分镜。</p><div id="message" role="status" aria-live="polite" class="message">准备就绪。请先输入文本或载入测试样例。</div></section>
-<section class="panel storyboard-panel"><div class="panel-heading"><div><h2>分镜预览</h2><p id="summary">尚未建立分镜</p></div><div class="toolbar"><button id="save" type="button" class="primary" disabled>保存项目</button><button id="export" type="button" class="secondary" disabled>导出JSON</button></div></div><div class="table-wrap"><table><thead><tr><th class="number">镜头</th><th>原文依据</th><th>画面说明 · 可编辑</th><th class="duration">时长 / 秒</th></tr></thead><tbody id="shots"></tbody></table><div id="empty" class="empty"><canvas id="cover" width="1280" height="720" aria-label="白礁岛灯塔插画"></canvas><strong>从一段文本开始</strong><p>建立分镜后，你可以修改画面说明和时长。<br>原文依据将保留，便于逐条核对。</p></div></div><div class="panel-foot"><span><span id="countReady">暂无素材</span></span><span id="savedState">尚未保存</span></div></section>
+<section id="start" class="panel input-panel"><div class="panel-heading"><h2>原文与项目</h2><button id="sample" class="text-button" type="button">载入测试样例</button></div><label for="title">项目名称</label><input id="title" maxlength="80" placeholder="例如：第一次运行演示"><div class="label-row"><label for="source">输入文本</label><span id="charCount">0 字</span></div><textarea id="source" maxlength="20000" placeholder="粘贴需要拆分的文本。本地 AI 可自动设计角色和镜头，再逐镜制作动画。"></textarea><div class="sample-note">按段落拆分小说。AI 模式最多 2000 字，使用本机 Ollama。</div><div class="generate-row"><label for="shotCount">最多镜头</label><select id="shotCount"><option value="6">6个</option><option value="8">8个</option><option value="4">4个</option></select><button id="generate" class="primary" type="button">建立规则分镜</button></div><button id="ai" class="primary">用 Qwen 生成脚本与分镜</button><button hidden class="primary" id="autoMovie">从原文全自动生成试片</button><button hidden class="secondary" id="autoFilm">自动生成角色、首帧和视频</button><button hidden id="autoFrames" class="secondary">只生成角色图和首帧</button><p class="hint" id="artHint" hidden>原文 → Qwen 分镜 → 角色图 → 各镜首帧 → Wan 视频与配音。最多 2000 字，自动保存最近一次任务，换项目前请导出记录。全自动试片会直接合成，保留未审核状态。保持网页在前台，完成后可下载。</p><button id="wanDirect" hidden class="primary">直接文生视频 · 跳过绘图</button><p class="hint">需要本机 Ollama 与 ComfyUI。没有模型时可用规则分镜。</p><div id="message" role="status" aria-live="polite" class="message">准备就绪。请先输入文本或载入测试样例。</div></section>
+<section id="cuts" class="panel storyboard-panel"><div class="panel-heading"><div><h2>分镜预览</h2><p id="summary">尚未建立分镜</p></div><div class="toolbar"><button id="save" type="button" class="primary" disabled>保存项目</button><button id="export" type="button" class="secondary" disabled>导出JSON</button></div></div><div class="table-wrap"><table><thead><tr><th class="number">镜头</th><th>原文依据</th><th>画面说明 · 可编辑</th><th class="duration">时长 / 秒</th></tr></thead><tbody id="shots"></tbody></table><div id="empty" class="empty"><canvas id="cover" width="1280" height="720" aria-label="白礁岛灯塔插画"></canvas><strong>从一段文本开始</strong><p>建立分镜后，你可以修改画面说明和时长。<br>原文依据将保留，便于逐条核对。</p></div></div><div class="panel-foot"><span><span id="countReady">暂无素材</span></span><span id="savedState">尚未保存</span></div></section>
 </div>
 <section class="panel studio" id="studio">
 <div class="studio-head"><h2>剧本与素材</h2><span id="method">等待创建分镜</span></div>
@@ -18,6 +25,7 @@
 <label for="scenes">场景</label><textarea id="scenes" maxlength="1500"></textarea>
 <label for="script">短片脚本</label><textarea id="script" maxlength="4000"></textarea>
 <label for="review">待确认与改编说明</label><textarea id="review" maxlength="1500"></textarea>
+<div class="reviewBox"><button id="audit" class="secondary">检查剧情完整性</button><p id="report" role="status"></p></div>
 <label class="confirm"><input id="confirmed" type="checkbox"> 已核对脚本、分镜及旁白</label>
 </aside>
 <div class="cut">
@@ -31,7 +39,12 @@
 <p class="hint" id="motionInfo"></p>
 <p hidden class="hint" id="wanOffline">单文件支持导入和播放。要按小说生成全新镜头，请使用本地服务版连接 ComfyUI。</p>
 <section id="wanPanel" hidden>
-<div class="actions"><strong>本地生成 · Wan 2.1</strong><button id="wanCheck" class="text-button">检查连接</button><button id="wanFree" class="text-button">释放显存</button></div>
+<div class="motionChoice"><label for="modelChoice">视频模型与人物控制</label>
+<select id="modelChoice"><option value="basic">Wan 2.1 · 基础模式</option><option value="fun5">Wan 2.2 Fun Control · 5B</option><option value="pose13">Wan 2.1 VACE · 姿态控制</option></select>
+<small id="engineHint">增强模式需要本机姿态和服装分析服务。</small></div>
+<details id="motionProof" hidden><summary>本镜人物分析 · 动作与外观</summary><p id="motionReport"></p>
+<img id="motionSheet" alt="原片、人物与衣物分割、跟踪校色结果"><small>从左到右为原片、分割与关节、校色结果。绿色为衣物。下方统计按模型输出帧计。</small></details>
+<div class="actions"><strong>本地生成 · Wan</strong><button id="wanCheck" class="text-button">检查连接</button><button id="wanFree" class="text-button">释放显存</button></div>
 <div class="guideBox">
 <strong id="guideMode">文生视频</strong>
 <div class="guideRow"><img hidden id="firstThumb" alt="本镜首帧"><div class="actions">
@@ -62,9 +75,9 @@
 <div class="hint">本地插画按关键词选景，可用灯塔、码头、窗、渔船、城市、森林、山、日落。也可导入图片和录音。修改提示词或旁白后需更新对应素材。</div>
 <div class="actions" id="castReview" hidden><button class="secondary" id="compareCast">跨镜角色对照</button><small>抽取实际视频前、中、后段，人工检查外观变化。</small></div>
 <div id="continuity" hidden><canvas id="continuitySheet"></canvas><div class="actions"><a download="跨镜角色对照.jpg" id="continuityDownload">下载对照图</a><button id="hideSheet" class="text-button">收起</button></div></div>
-<div class="delivery"><label><input type="checkbox" id="fx" checked> 环境与脚步声</label><button class="secondary" id="prepare">补齐缺失素材</button><button class="secondary" id="fit">按录音补足时长</button><button class="primary" id="compose">合成并预览</button><a id="videoLink" hidden download>下载视频</a><a id="recordLink" hidden download>下载成片记录</a><button id="saveFilm" class="secondary">保存项目</button></div>
+<div id="delivery" class="delivery"><label><input type="checkbox" id="fx" checked> 环境与脚步声</label><button class="secondary" id="prepare">补齐缺失素材</button><button class="secondary" id="fit">按录音补足时长</button><button class="primary" id="compose">合成并预览</button><a id="videoLink" hidden download>下载视频</a><a id="recordLink" hidden download>下载成片记录</a><button id="saveFilm" class="secondary">保存项目</button></div>
 <div id="progress" role="status" aria-live="polite" class="message">建立分镜后可逐镜制作素材。合成时请保持此页在前台。</div>
 </section>
 <section class="panel history"><div class="panel-heading"><div><h2>本地项目记录</h2><p>每次保存创建一份快照；刷新页面后可重新加载。</p></div><button id="refresh" type="button" class="secondary">刷新记录</button></div><div id="projectWarning" role="status" class="project-warning message error"></div><div id="projects" class="project-list">正在读取记录…</div></section>
-<footer>课程编号4 · 独立完成 · 本地制作 · 原文、脚本、画面与声音随快照保存</footer>
+<footer>映潮 V1.1 · 课题 4 · 本地制作 · 原文、脚本、画面与声音随快照保存</footer>
 </main><button id="stopBatch" hidden class="primary">当前任务结束后停止</button><button class="primary" id="endPreview" hidden>结束预演 · Esc</button></body></html>

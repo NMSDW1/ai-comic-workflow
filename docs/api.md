@@ -1,6 +1,6 @@
 # 核心接口：保存分镜项目
 
-本文件从 v0.1.1 起整理，已更新至 v0.8.0。对应字段：`docs/data.md`。
+本文件从 v0.1.1 起整理，已更新至 v1.1.0。对应字段：`docs/data.md`。
 
 单文件模式不发 HTTP 请求，导入在页面内复用字段校验，下载 JSON 由浏览器完成。
 
@@ -88,3 +88,29 @@ art-plan 由本机模型选择原句及景别。动作选自本段原句，旁�
 video/start 新的 stability 值为 flow、stride、restrained，分别用于日常动作、大幅动作与约束复试。需要 startFrame，禁止同时提供 frames。使用 RepeatImageBatch、MaskToImage、ImageToMask 构建两帧控制信号，避免单帧遮罩在时间维缩采样时丢失。试片用 VAEDecode。默认均衡档的自动项目采用这些设置，手工动作参考沿用原有流程。
 
 视频解码后从每镜均匀取 13 帧，缩为 48×28。对中间区域计算相邻帧 RGB 平均绝对差及峰值、与首帧的红蓝差变化和 RGB 偏差。颜色变化超过 29、峰值超过 49 或偏差超过 47 时改用 restrained。相邻变化低于 2.6（大动作 6）时尝试 active。只复试一次，采用综合惩罚较小的镜头，平分保留首条。这些是经验阈值，不能判定身份或关节。
+
+## v0.9.0 本地姿态引导和跟踪
+
+GET /api/health 的 motion 表示是否配置 AIGC_MOTION_PORT。video/check 和 video/start 的 engine 取 basic、pose13 或 fun5。默认 basic。增强模式必须有 startFrame，不接受外部 frames，动作 action 取 idle、walk、run、wipe、reach、lift、scene。试片 320×192、8 fps，精细 512×288、12 fps。5B 视频图使用 Wan22FunControlToVideo、wan2.2_fun_control_5B_bf16.safetensors、wan2.2_vae.safetensors 及原有 UMT5。5B 路径使用场景首帧作为构图参考与采样初值。按动作幅度调整去噪强度，普通镜头 0.56，大动作 0.66，约束复试 0.42，动作复试 0.76。人体骨架通过控制视频单独传入。绘图仍需 2.1 两种权重。check 检查服务、模型文件名和节点，不等于显存验收。
+
+服务端只访问配置端口的 127.0.0.1，不接受浏览器传入的地址和模型路径。独立本机分析服务 GET /health 返回 service 为 motion9。POST /guide 接收 first、role 两个内嵌 JPEG（角色图可空）、action、profile、duration。返回 frames（按时间排列的 WebP base64 数组，时长乘帧率加一）、condition（pose 或 edges）、joints、subject、clothing。服务端封装后上传至本机 ComfyUI。首帧是构图参考，骨架由首帧估计并按动作类型生成时间序列。关节不足时用首帧轮廓。该过程没有精细的语义动作捕捉。
+
+POST /track 在上述参数中加入本机模型的 src（MP4 数据 URL）。返回校色后 src、三列对照 sheet（JPEG 数据 URL）和 report（统计）。对每帧估计类别分割，光流反投影上一帧的服装置信度，限制为本帧服装区域。按角色衣物 Lab 中位值柔和约束颜色，低彩度衣物另做局部偏色抑制。没有可信区域时不校色。每三帧估计关节，抽样丢失或位移过大时增加候选惩罚。video/status 的 analysis 同时返回检测与跟踪数据。
+## V1.0 诊断与恢复
+
+- GET /api/gpu 返回 used、total（GPU 0 的整卡 MiB 数值）、at（毫秒时间戳）。不可用时 used 和 total 均为 null。三秒缓存，共用正在进行的查询。
+- GET /api/runtime 返回 failures 数组与 speechFailure 配音错误信息，检查 Ollama 对应模型和本机语音。网页另调 video/check 检查绘图、视频及所选姿态服务。未发送小说文本。
+- POST /api/recovery 使用 JSON。project 按项目快照契约校验并强制取消确认，stage 限 80 字符，engine 为 basic、pose13 或 fun5，quality 为 draft 或 standard，stability 为 balanced、free、active 或 strict。保存成功返回 saved 为 true。写入失败不替换上一份记录。
+- GET /api/recovery 默认只返回 available、title、stage、engine 和 at。没有记录时仅返回 available 为 false。加 ?full=1 读取完整记录，重新校验项目并生成新编号。恢复后须手动继续，不会自动触发推理。
+
+## V1.1 动作控制
+
+video/still 的全身动作标记 action 仍仅用于 frame，允许伴随已经校验的角色参考图。video/start 的增强模式可带 pulse（2 到 8 个 S 或 L，空串关闭）和 reply（布尔值），只传动作类别和节奏给本机人体服务。guide 额外返回可选 prior，和 frames 使用相同的 WebP 序列校验。5B 路径将其送入时间 VAE 作为采样初值，仍用首帧作参考。无 prior 时沿用首帧初值。脉冲效果由 track 处理后写入片段，在返回结果标记。旧人体组件缺少这些能力时不应宣称启用。
+
+### V1.1 配套跟踪组件复核
+
+配套 motion.py 的 SHA-256 为 49afd3de2e0b2f6880a0086227fae517507556b5abecf27aa3bc99aa7b02b0c6。该组件在工作台外单独分发。运行时从模型目录读取姿态及分割权重，使用本机 FFmpeg 编码。
+
+track 收到非空 pulse 后排除人物区域。reply 为 false 时按亮度、暖色邻域和连通区域寻找灯罩内部，reply 为 true 时按局部亮度对比、纹理和颜色寻找远处信号源，降低平滑亮斑的权重。没有可靠目标时返回空的信号标记。输出的 pulse 只说明应用了光效，不能验证光源归属或手部动作。
+
+在《两短一长》的 8 fps 逐镜素材中，近灯三段亮度持续 4、4、13 帧，远船持续 5、5、14 帧。复核使用明暗变化最大的 8×8 区域，阈值取亮、暗两组亮度中位数的中点。

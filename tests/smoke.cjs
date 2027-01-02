@@ -111,7 +111,7 @@ const check = (name, details) => { checks.push({ name, passed: true, details });
     check('奔跑预演连续更新，Esc 退出且需重新确认',{mode:'run'});
     await page.fill('#videoStyle','水墨动画');
     await page.fill('#prompt','蜻蜓飞过荷塘');
-    await page.click('#wanPanel summary');
+    await page.click('#wanPanel details:has(#wanPrompt) summary');
     const prompt=await page.innerText('#wanPrompt');
     assert(prompt.includes('水墨动画') && prompt.includes('蜻蜓飞过荷塘'));
     assert.equal(await page.isVisible('#wanDownload'),false);
@@ -148,7 +148,7 @@ const check = (name, details) => { checks.push({ name, passed: true, details });
     });
     await page.click('#autoFrames');
     await page.waitForFunction(()=>!document.body.classList.contains('working'));
-    assert.deepEqual(calls,[['portrait',false,false],['frame',true,false],['frame',false,true]]);
+    assert.deepEqual(calls,[['portrait',false,false],['frame',true,false],['frame',true,true]]);
     assert.equal(await page.locator('#castShots input:checked').count(),2);
     assert.equal(await page.locator('#strip img').count(),2);
     await page.click('#autoFrames');
@@ -158,6 +158,61 @@ const check = (name, details) => { checks.push({ name, passed: true, details });
     check('模拟绘图服务验证一人两镜共享角色、显示首帧及续做不重复',{local:true});
     assert.equal(await page.isVisible('#autoMovie'),true);
     assert.equal(await page.isChecked('#confirmed'),false);
+    await page.reload();
+    await page.click('#recover');
+    await page.waitForFunction(()=>document.getElementById('advice').textContent.includes('已恢复'));
+    assert.equal(await page.locator('#strip img').count(),2);
+    assert.equal(await page.isChecked('#confirmed'),false);
+    await page.click('#autoFrames');
+    await page.waitForFunction(()=>!document.body.classList.contains('working'));
+    assert.equal(calls.length,3);
+    assert.equal(await page.locator('#meter').evaluate(el=>el.value),100);
+    check('刷新后从磁盘恢复，复用已生成的角色和首帧，进度正常结束',{local:true});
+    await page.fill('#narration','就在她准备放下灯的时候。');
+    await page.click('#audit');
+    assert.match(await page.innerText('#report'),/旁白可能没有说完/);
+    await page.route('**/api/runtime',r=>r.fulfill({json:{failures:['请启动本机 Ollama，再检查 Qwen']}}));
+    await page.click('#diagnose');
+    await page.waitForFunction(()=>document.getElementById('advice').textContent.includes('请启动本机'));
+    assert.equal(await page.locator('#advice').evaluate(el=>el.classList.contains('error')),true);
+    check('剧情面板发现半句，环境检查提示缺失的服务',{local:true});
+    // A failure between two frames must not lose the first image or bind a new actor.
+    await page.reload();
+    await page.fill('#source','苏芮进屋。\n她奔跑。');
+    await page.selectOption('#wanQuality','standard');
+    let still=0;
+    await page.route('**/api/video/still',r=>{
+      still++;
+      if(still===3)return r.fulfill({status:503,json:{error:'测试中断'}});
+      return r.fallback();
+    });
+    await page.click('#autoFrames');
+    await page.waitForFunction(()=>!document.body.classList.contains('working'));
+    assert.match(await page.innerText('#stage'),/中断.*首帧 1/);
+    await page.reload();
+    await page.click('#recover');
+    await page.waitForFunction(()=>document.getElementById('advice').textContent.includes('已恢复'));
+    assert.equal(await page.inputValue('#wanQuality'),'standard');
+    assert.equal(await page.evaluate(()=>shots.filter(s=>s.startFrame).length),1);
+    await page.click('#autoFrames');
+    await page.waitForFunction(()=>!document.body.classList.contains('working'));
+    assert.equal(still,4);
+    assert.equal(await page.evaluate(()=>shots.filter(s=>s.startFrame).length),2);
+    assert.equal(await page.evaluate(()=>castRefs.length),1);
+    check('第二张首帧失败后刷新，只重试缺失帧，恢复生成规格',{local:true});
+    const eta=await page.evaluate(()=>{
+      beginMeter(1050);
+      for(const pct of [0,5,12,15,18,21,24,27,30,31,32,42,53])step('复用',pct);
+      const base=jobClock.base;
+      jobClock.stageStart-=70000;
+      step('新镜头',64);
+      const updated=jobClock.base;
+      closeMeter('已完成',true);
+      return {base,updated};
+    });
+    assert.equal(eta.base,1050);
+    assert(eta.updated>900&&eta.updated<1050);
+    check('恢复时跳过已完成素材不缩短模型耗时样本，实际推理后修正估时',eta);
     const costs=await page.evaluate(()=>{
       const normal={peak:20,color:9,shift:20,change:12};
       return [normal,{...normal,change:0},{...normal,color:60},{...normal,peak:100},{...normal,shift:73}].map(m=>motionCost(m,true));
@@ -165,6 +220,30 @@ const check = (name, details) => { checks.push({ name, passed: true, details });
     assert.equal(costs[0],0);
     assert(costs.slice(1).every(v=>v>0));
     check('连续动作评分区分冻结、跳色、突变和整体偏移，试片入口不代替人工确认',{costs});
+    assert.equal(await page.inputValue('#modelChoice'),'basic');
+    assert.equal(await page.locator('#modelChoice option').count(),3);
+    const pose=await page.evaluate(()=>({
+      actions:['向前奔跑','抬起手','擦拭桌面','伸出手','走向远方','看书'].map(prompt=>actionFor({prompt})),
+      covered:posePenalty({condition:'pose',samples:10,pose:10,peakStep:.1}),
+      missing:posePenalty({condition:'pose',samples:10,pose:1,peakStep:.1}),
+      jump:posePenalty({condition:'pose',samples:10,pose:10,peakStep:.8}),
+      edges:posePenalty({condition:'edges',samples:10,pose:0,peakStep:null})
+    }));
+    assert.deepEqual(pose.actions,['run','lift','wipe','reach','walk','idle']);
+    assert.equal(pose.covered,0);assert(pose.missing>6&&pose.jump>6);assert.equal(pose.edges,0);
+    assert.deepEqual(errors,[]);
+    check('六类动作、关节跳变与姿态丢失复试、轮廓模式不误报',{local:true});
+    const choreography=await page.evaluate(()=>{
+      const stable={condition:'pose',frames:30,cloth:30,travel:.31,alternations:5,lookDrift:5,samples:10,pose:10};
+      const action={move:'接过递来的包裹',prompt:'擦去灰尘，接过递来的包裹'};
+      return {kind:actionFor(action),signals:['灯光一长两短','一长两短','灯光一下，两下，第三下要长一些。'].map(source=>lightCue({source})),
+        scores:[stable,{...stable,travel:0,alternations:0},{...stable,lookDrift:40}].map(a=>takePenalty(a,true))};
+    });
+    assert.equal(choreography.kind,'reach');
+    assert.deepEqual(choreography.signals,['LSS','','SSL']);
+    assert.equal(choreography.scores[0],0);
+    assert(choreography.scores[1]>6&&choreography.scores[2]>6);
+    check('分离文本动作与物件节奏，拒绝把冻结和外观漂移当成高质量动作',choreography);
     const report = { startedAt: stamp, finishedAt: new Date().toISOString(), mode: 'offline-rule-preview', version: health.version, node: process.version, browser: await browser.version(), projectId: id, checks, passed: checks.length, failed: 0 };
     fs.writeFileSync(path.join(records, '首次运行-验收结果.json'), JSON.stringify(report, null, 2));
     console.log(JSON.stringify(report, null, 2));
